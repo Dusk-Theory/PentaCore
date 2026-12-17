@@ -41,7 +41,7 @@ The split matters. "Show every host whose `tls` check failed" is a query over fi
 
 ### Prebuilt binaries
 
-Download the archive for your platform from [Releases](https://github.com/DroBov1Tya/PentaCore/releases/latest):
+Download the archive for your platform from [Releases](https://github.com/Dusk-Theory/PentaCore/releases/latest):
 
 | Platform | Archive |
 |---|---|
@@ -68,7 +68,7 @@ Platform notes:
 Requires Rust 1.88 or newer, and Perl and `make` for the bundled OpenSSL (on Windows, [Strawberry Perl](https://strawberryperl.com) and the MSVC build tools). Builds for the targets above only, for the same reason as the binaries.
 
 ```sh
-git clone https://github.com/DroBov1Tya/PentaCore.git
+git clone https://github.com/Dusk-Theory/PentaCore.git
 cd PentaCore
 cargo build --release --locked
 ```
