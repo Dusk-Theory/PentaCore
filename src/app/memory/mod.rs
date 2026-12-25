@@ -20,6 +20,8 @@ use journal::Journal;
 use model::{MemoryError, ProjectName, Scope};
 use notes::NoteStore;
 
+// Clones share the stores and index, with a request-local default project.
+#[derive(Clone)]
 pub struct Brain {
     pub db: Db,
     pub notes: NoteStore,

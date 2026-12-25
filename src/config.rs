@@ -158,6 +158,10 @@ fn resolve_home(value: &str, exe_dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(base.join(path))
 }
 
+pub fn project_is_pinned() -> bool {
+    env("PENTACORE_PROJECT").is_some()
+}
+
 fn default_project() -> Result<ProjectName> {
     if let Some(name) = env("PENTACORE_PROJECT") {
         return ProjectName::try_from(name).map_err(|e| anyhow::anyhow!("PENTACORE_PROJECT: {e}"));

@@ -136,7 +136,7 @@ Every variable is optional.
 |---|---|---|
 | `PENTACORE_HOME` | `~/.pentacore` | Data directory. `~/` means the user's home. Any other relative path is taken from the executable's directory, not the working directory. Created with mode `0700` on Linux and macOS; on Windows it inherits the permissions of its parent directory. |
 | `PENTACORE_PROJECT` | name of the working directory | Project used when a call names none. |
-| `PENTACORE_TOOLS` | `core` | `core` lists the 16 everyday tools to the agent; `full` lists all 24. Every tool can be called either way. |
+| `PENTACORE_TOOLS` | `core` | `core` lists the 19 everyday tools to the agent; `full` lists all 25. Every tool can be called either way. |
 | `PENTACORE_HTTP_ADDR` | unset (HTTP off) | Loopback address and port for the HTTP API. |
 | `PENTACORE_HTTP_TOKEN` | unset | Bearer token for the HTTP API, at least 32 characters. Required when the address is set. |
 | `RUST_LOG` | `warn,pentacore=info` | Log filter. Logs go to stderr. |
@@ -165,15 +165,16 @@ Listed by default (`core`):
 | `query_entities` | Filter, sort, count and group by column, `attrs.<name>` or `check.<name>`. |
 | `mark_check` | Record the result of one or several named checks on an entity. |
 | `forget` | Purge a note or an entity with every revision. |
+| `get_entity` | One entity with checks, children, annotated links, notes and its latest events. |
+| `link_entities` | Record or edit a directed relationship between two existing records in one project. |
+| `list_entity_links` | Read relationships with both names, types and the comment. Page by offset and limit. |
 
 Listed with `PENTACORE_TOOLS=full`:
 
 | Tool | Does |
 |---|---|
 | `find` | Search notes by exact words, with filters. |
-| `get_entity` | One entity with checks, children, links, notes about it and its latest events. |
 | `claim_entity` | Reserve an entity for one agent, with a timeout; `release: true` gives it up. |
-| `link_entities` | Named links between entities. |
 | `history` | Who changed what and when, for a record, a task or a project. Paged by cursor. |
 | `get_revision` | The state a note had at an earlier revision. |
 | `redact_history` | Purge the earlier revisions of a note, keeping its current state. |
@@ -242,6 +243,8 @@ Handing a step to a sub-agent, with a scope decision shared from the goal and wh
 The sub-agent starts with `resume` on the returned step id. It receives that area's complete live summary and immediate child descriptors. It opens the step with `get_note` to inspect its links, then explicitly reads the supporting notes needed for the assigned check. Use IDs returned by the server: creating a task also creates a separate summary note.
 
 ## Projects and several agents
+
+Dusk Code shares a local MCP process across chats. On stdio each call defaults to the folder name in Dusk's `dev.duskcode/project` metadata. An explicit tool project takes priority, followed by `PENTACORE_PROJECT`, then the chat folder and finally the server's working directory. HTTP keeps its configured default. Project names are labels, not access controls. Folders with the same normalized name share a label. For separate customer engagements use distinct explicit project names and separate data directories where isolation is required.
 
 Everything belongs to a project. Reads default to the current project, and `"project": "*"` reads across all of them, so a lesson learned in one place can be found from another.
 
@@ -345,3 +348,46 @@ The database file is `brain.db`. A plain `brain.sqlite` left by a release up to 
 ## License
 
 [MIT](LICENSE)
+
+## Dusk review records
+
+This branch uses the existing encrypted entity store, change journal and MCP
+tools. No database migration or second database is required. The two reserved
+types below track approved report summaries and remediation decisions.
+
+Use `upsert_entity` with a stable key. The first example creates a review.
+Replace the example parent ID in the second call with the returned review ID.
+
+```json
+{"type":"dusk_review","key":"R-24","status":"active","attrs":{"objective":"Review remediation","scope":"Release 2","exclusions":"Beta builds","owner":"QA","report":"R-24"}}
+{"type":"dusk_finding","key":"R-24/F-01","parent":17,"attrs":{"title":"Pending update","severity":"high","reference":"R-24 section 3","owner":"QA","due":"2027-01-15","comment":"Owner notified"}}
+```
+
+Both types allow a comment. A review requires objective and scope. Its statuses
+are new, active and closed. A finding requires a title, reference and severity
+(critical, high, medium, low or info). Its optional remediation field records the
+approved corrective action. A finding belongs to one review in the same project.
+Use new, in_progress or fixed for outstanding work. Verified and accepted each
+require a resolution_ref pointing to a confirmation or decision. Only these two
+statuses permit closing a review. Reopen a closed review before editing findings.
+
+Use `query_entities` filtered by type and parent for the register. Use `history`
+to review edits. Store approved, redacted summaries only. Status and reference
+checks enforce completeness. They do not authenticate decisions or authorize work.
+
+## Relationship comments
+
+Each (source ID, destination ID, kind) has its own optional comment. For example,
+after recording two companies and confirming their IDs, a user can ask to record
+a documented ownership relationship. The following IDs are illustrative.
+
+```json
+{"src":12,"dst":18,"kind":"subsidiary_of","comment":"Wholly owned subsidiary according to the 2025 annual report."}
+```
+
+With `link_entities`, omit comment to preserve it, provide text to replace it,
+or send an empty string to clear it. A comment accepts up to 1024 characters.
+Remove the link with `remove=true` and no comment. Removing the link deletes
+its comment. The change journal records the operation without retaining the
+comment body. The encrypted database adds a companion table on first open.
+Existing relationships remain valid. The older connector does not show comments.

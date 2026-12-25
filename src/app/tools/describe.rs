@@ -306,7 +306,12 @@ pub fn describe(tool: Tool) -> (&'static str, Value) {
         Tool::UpsertEntity => (
             "Create or update a record of one of many similar things, identified by (project, \
              type, key). Only the fields given change; `attrs` are merged, null removes one. \
-             With just type and key it returns the entity unchanged.",
+             With just type and key it returns the entity unchanged. For existing reports, \
+             dusk_review requires attrs objective and scope, optional exclusions, owner, report. \
+             Status new, active or closed. A dusk_finding under its review parent ID requires \
+             title, reference and severity (critical/high/medium/low/info) in attrs. Optional \
+             owner, due (YYYY-MM-DD), remediation. Status new, in_progress, fixed, verified \
+             or accepted. The last two require resolution_ref in attrs. Both allow comment. Use redacted references.",
             object(
                 json!({
                     "type": token("Kind of thing, e.g. 'host', 'endpoint'."),
@@ -430,13 +435,21 @@ pub fn describe(tool: Tool) -> (&'static str, Value) {
                 &["id"],
             ),
         ),
+        Tool::ListEntityLinks => (
+            "List an existing project's recorded relationships with both names, direction and comments. Page with offset.",
+            object(
+                json!({"project":string(),"offset":{"type":"integer","minimum":0},"limit":limit(50)}),
+                &[],
+            ),
+        ),
         Tool::LinkEntities => (
-            "Connect two entities with a named link, 'src <kind> dst'; remove=true takes it away.",
+            "Record a known relationship between two existing entities in one project. Direction is src to dst. Set remove=true to delete the link.",
             object(
                 json!({
                     "src": integer(),
                     "dst": integer(),
                     "kind": string(),
+                    "comment":text("Explain this relationship in at most 1024 characters. Omit to keep the wording, empty string to clear."),
                     "remove": boolean(),
                 }),
                 &["src", "dst", "kind"],

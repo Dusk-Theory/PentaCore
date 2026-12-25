@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::app::memory::Brain;
+use crate::app::memory::{Brain, model::ProjectName};
 use crate::app::tools::{self, Tool};
 use crate::settings::server::MAX_LINE_BYTES;
 
@@ -33,13 +33,29 @@ where
         },
         writer,
     );
-    let session = McpServer { brain }.serve(transport).await?;
+    let session = McpServer {
+        brain,
+        follow_project: !crate::config::project_is_pinned(),
+    }
+    .serve(transport)
+    .await?;
     session.waiting().await?;
     Ok(())
 }
 
+// Dusk multiplexes unrelated chats on one stdio connection. Never change the
+// process default or use a client-supplied path for filesystem access.
+fn dusk_project(folder: &str) -> Option<ProjectName> {
+    let path = std::path::Path::new(folder);
+    if !path.is_absolute() || folder.chars().any(char::is_control) {
+        return None;
+    }
+    ProjectName::sanitized(path.file_name()?.to_str()?)
+}
+
 struct McpServer {
     brain: Arc<Brain>,
+    follow_project: bool,
 }
 
 impl ServerHandler for McpServer {
@@ -75,13 +91,29 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let tool = Tool::parse(&request.name)
             .ok_or_else(|| ErrorData::invalid_params("unknown tool", None))?;
         let arguments = request.arguments.map_or(Value::Null, Value::Object);
 
-        let result = match tools::call(&self.brain, tool, arguments).await {
+        let scoped;
+        let brain = if self.follow_project
+            && let Some(folder) = context
+                .meta
+                .get("dev.duskcode/project")
+                .and_then(Value::as_str)
+            && let Some(default_project) = dusk_project(folder)
+        {
+            scoped = Brain {
+                default_project,
+                ..self.brain.as_ref().clone()
+            };
+            &scoped
+        } else {
+            self.brain.as_ref()
+        };
+        let result = match tools::call(brain, tool, arguments).await {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
