@@ -41,6 +41,7 @@ string_enum!(Tool {
     Find => "find",
     GetEntity => "get_entity",
     ClaimEntity => "claim_entity",
+    ListEntityLinks => "list_entity_links",
     LinkEntities => "link_entities",
     History => "history",
     GetRevision => "get_revision",
@@ -55,9 +56,7 @@ impl Tool {
         !matches!(
             self,
             Self::Find
-                | Self::GetEntity
                 | Self::ClaimEntity
-                | Self::LinkEntities
                 | Self::History
                 | Self::GetRevision
                 | Self::RedactHistory
@@ -68,7 +67,8 @@ impl Tool {
     pub fn changes_memory(self) -> bool {
         !matches!(
             self,
-            Self::GetNote
+            Self::ListEntityLinks
+                | Self::GetNote
                 | Self::Find
                 | Self::Graph
                 | Self::Resume
@@ -264,6 +264,7 @@ async fn run(brain: &Brain, tool: Tool, mut args: Value) -> Result<Value, Memory
             to_json(brain.entities.claim(parse(args)?).await?)
         }
         Tool::MarkCheck => mark_checks(brain, args).await,
+        Tool::ListEntityLinks => brain.entities.links(parse(args)?, project()).await,
         Tool::LinkEntities => Ok(json!({ "linked": brain.entities.link(parse(args)?).await? })),
         Tool::Forget => {
             let deleted = match record_type(&mut args, &[RecordType::Note, RecordType::Entity])? {

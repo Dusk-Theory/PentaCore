@@ -21,6 +21,8 @@ use crate::settings::listing::{
     MAX_LISTED,
 };
 
+mod review;
+
 const DEFAULT_STATUS: &str = "new";
 
 type Result<T> = std::result::Result<T, MemoryError>;
@@ -164,7 +166,16 @@ pub struct CheckMark {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LinkPage {
+    pub project: Option<ProjectName>,
+    pub offset: Option<u32>,
+    pub limit: Option<Limit>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntityLink {
+    pub comment: Option<String>,
     pub src: EntityId,
     pub dst: EntityId,
     pub kind: Token,
@@ -453,6 +464,8 @@ pub struct EntityBrief {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct EntityEdge {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
     pub src: EntityId,
     pub dst: EntityId,
     pub kind: String,
@@ -574,6 +587,28 @@ impl EntityStore {
 
     pub async fn mark_check(&self, mark: CheckMark) -> Result<Entity> {
         self.db.run(move |conn| mark_check(conn, mark)).await
+    }
+
+    pub async fn links(&self, query: LinkPage, default: ProjectName) -> Result<Value> {
+        let project = query.project.unwrap_or(default);
+        let limit = Limit::or(query.limit, 50);
+        let offset = query.offset.unwrap_or_default();
+        self.db.run(move|conn|{
+            let mut stmt=conn.prepare(
+                "SELECT s.id,s.type,s.key,e.kind,d.id,d.type,d.key,c.comment
+                 FROM entity_edges e JOIN entities s ON s.id=e.src JOIN entities d ON d.id=e.dst
+                 LEFT JOIN entity_link_comments c ON c.src=e.src AND c.dst=e.dst AND c.kind=e.kind
+                 WHERE s.project=?1 AND d.project=?1
+                 ORDER BY e.created_at DESC,e.src,e.dst,e.kind LIMIT ?2 OFFSET ?3")?;
+            let mut rows=stmt.query_map(params![project.as_str(),limit as i64+1,offset],|r|{
+                Ok(json!({"src":r.get::<_,i64>(0)?,"src_type":r.get::<_,String>(1)?,"src_key":r.get::<_,String>(2)?,
+                 "kind":r.get::<_,String>(3)?,"dst":r.get::<_,i64>(4)?,"dst_type":r.get::<_,String>(5)?,"dst_key":r.get::<_,String>(6)?,
+                 "comment":r.get::<_,Option<String>>(7)?}))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let more=rows.len()>limit;
+            rows.truncate(limit);
+            Ok(json!({"links":rows,"more":more}))
+        }).await
     }
 
     pub async fn link(&self, link: EntityLink) -> Result<bool> {
@@ -775,6 +810,9 @@ fn upsert(
         Some(id) => (id, "unchanged"),
     };
     let entity = load(&tx, id)?;
+    if outcome != "unchanged" {
+        review::validate(&tx, &entity)?;
+    }
     tx.commit()?;
     Ok(Upserted { outcome, entity })
 }
@@ -852,6 +890,9 @@ fn apply_changes(
     }
     let parent = input.parent.or(current.parent);
     if parent != current.parent {
+        if current.kind == "dusk_finding" {
+            return Err(invalid("A finding cannot move between reviews"));
+        }
         changes.insert("parent".into(), json!([current.parent, parent]));
     }
     let mut changed_attrs = Map::new();
@@ -1018,23 +1059,57 @@ fn set_link(conn: &mut Connection, link: EntityLink) -> Result<bool> {
         return Err(invalid("an entity cannot link to itself"));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    project_of(&tx, link.src)?;
-    project_of(&tx, link.dst)?;
-    let (changed, op) = if link.remove {
+    let project = project_of(&tx, link.src)?;
+    let other = project_of(&tx, link.dst)?;
+    if !link.remove && project != other {
+        return Err(invalid("Both entities must be in the same project"));
+    }
+    let kind = link.kind.as_str();
+    let key = params![link.src, link.dst, kind];
+    let op = if link.remove {
+        if link.comment.is_some() {
+            return Err(invalid("Omit comment when removing a link"));
+        }
         let removed = tx.execute(
-            "DELETE FROM entity_edges WHERE src = ?1 AND dst = ?2 AND kind = ?3",
-            params![link.src, link.dst, link.kind.as_str()],
+            "DELETE FROM entity_edges WHERE src=? AND dst=? AND kind=?",
+            key,
         )?;
-        (removed, journal::Op::Unlinked)
+        (removed > 0).then_some(journal::Op::Unlinked)
     } else {
         let added = tx.execute(
-            "INSERT OR IGNORE INTO entity_edges (src, dst, kind, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![link.src, link.dst, link.kind.as_str(), now()],
+            "INSERT OR IGNORE INTO entity_edges(src,dst,kind,created_at) VALUES(?,?,?,?)",
+            params![link.src, link.dst, kind, now()],
         )?;
-        (added, journal::Op::Linked)
+        let edited = match link.comment.as_deref().map(str::trim) {
+            None => 0,
+            Some("") => tx.execute(
+                "DELETE FROM entity_link_comments WHERE src=? AND dst=? AND kind=?",
+                key,
+            )?,
+            Some(text) => {
+                if text.chars().count() > 1024 || text.chars().any(|c| c.is_control() && c != '\n')
+                {
+                    return Err(invalid(
+                        "Comment must be at most 1024 characters of plain text",
+                    ));
+                }
+                tx.execute(
+                    "INSERT INTO entity_link_comments(src,dst,kind,comment) VALUES(?,?,?,?)
+                    ON CONFLICT(src,dst,kind) DO UPDATE SET comment=excluded.comment
+                    WHERE comment<>excluded.comment",
+                    params![link.src, link.dst, kind, text],
+                )?
+            }
+        };
+        if added > 0 {
+            Some(journal::Op::Linked)
+        } else if edited > 0 {
+            Some(journal::Op::Updated)
+        } else {
+            None
+        }
     };
-    if changed > 0 {
-        let project = project_of(&tx, link.src)?;
+    if let Some(op) = op {
         journal::record(
             &tx,
             Entry::new(
@@ -1086,7 +1161,7 @@ fn detail(conn: &Connection, id: EntityId) -> Result<EntityDetail> {
 
     let links = conn
         .prepare(
-            "SELECT src, dst, kind FROM entity_edges WHERE src = ?1 OR dst = ?1
+            "SELECT src, dst, kind, comment FROM entity_edges LEFT JOIN entity_link_comments USING(src,dst,kind) WHERE src = ?1 OR dst = ?1
              ORDER BY src, dst, kind LIMIT ?2",
         )?
         .query_map(params![id, MAX_LISTED], edge_from_row)?
@@ -1134,6 +1209,7 @@ fn detail(conn: &Connection, id: EntityId) -> Result<EntityDetail> {
 
 fn edge_from_row(row: &Row<'_>) -> rusqlite::Result<EntityEdge> {
     Ok(EntityEdge {
+        comment: row.get(3)?,
         src: row.get(0)?,
         dst: row.get(1)?,
         kind: row.get(2)?,
@@ -1272,7 +1348,7 @@ fn graph(conn: &Connection, root: EntityId, max_depth: u8) -> Result<EntityGraph
                  UNION
                  SELECT c.id FROM entities c JOIN sub ON c.parent_id = sub.id
              )
-             SELECT src, dst, kind FROM entity_edges
+             SELECT src, dst, kind, comment FROM entity_edges LEFT JOIN entity_link_comments USING(src,dst,kind)
              WHERE src IN (SELECT id FROM sub) OR dst IN (SELECT id FROM sub)
              ORDER BY src, dst, kind
              LIMIT ?2",

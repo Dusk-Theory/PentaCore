@@ -52,6 +52,7 @@ impl Db {
         // foreign keys off; migrate() checks the links before it commits.
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         migrate(&mut conn)?;
+        conn.execute_batch(include_str!("entities/comments.sql"))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
